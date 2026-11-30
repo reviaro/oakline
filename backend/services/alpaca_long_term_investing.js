@@ -132,9 +132,10 @@ function createLongTermInvesting({ store, env=process.env, clientFactory, config
                 positions:s.positions,orders:s.orders.map(cleanOrder),blockers:s.issues,checkedAt:now().toISOString()};
         } catch(e) { return disconnected([e.code?.startsWith(environment.toUpperCase() + '_')?e.message:'The broker is unavailable.']); }
     }
-    // Value (but never propose trading) other holdings on a selected Paper buy.
-    // Conservatively retain sell-first priority without assuming fractionability.
-    function heldBuyValuation(s,symbol,allocationCapital) {
+    // Value (but never propose trading) other holdings on a selected Paper buy or
+    // any selected sell from broker marks. Conservatively retain sell-first
+    // priority for buys without assuming fractionability.
+    function heldValuation(s,symbol,allocationCapital) {
         let value=0, sellFirst=false;
         const p=s.state.policy;
         for (const h of s.positions) {
@@ -157,16 +158,18 @@ function createLongTermInvesting({ store, env=process.env, clientFactory, config
         // Operator trades are sized by shares and skip rebalancing thresholds.
         const operatorTrade=environment==='paper' && operatorQty!=null;
         const selectedBuy=environment==='paper' && Boolean(symbol) && side==='buy';
+        // A sale is never funded, sized or capped by other holdings, so it needs only its own quote.
+        const selectedSell=Boolean(symbol) && side==='sell';
         if (selectedBuy && !operatorTrade && !p.targets.some(t=>t.symbol===symbol && t.weightPct>0)) throw fail('INVALID_TARGET','Choose a saved approved buy target.',400);
         const blockers=[...s.issues];
         if (!p.budget || (!p.targets.length && !operatorTrade)) blockers.push('Save a capital budget and target allocation.');
         const unmanagedValue=s.positions.filter(h=>!s.owned[h.symbol]).reduce((n,h)=>n+h.value,0);
         const allocationCapital=Math.min(p.budget,Math.max(0,s.equity-unmanagedValue));
         if (!(allocationCapital>0)) blockers.push('No funded capital is available within the ceiling after protecting unrelated holdings.');
-        // A selected recommendation needs its target and every managed holding.
-        // Unheld, unrelated targets cannot affect this order's valuation or sales.
-        const symbols=selectedBuy || operatorTrade?[symbol]:[...new Set([...p.targets.filter(t=>!symbol||t.symbol===symbol).map(t=>t.symbol),...Object.keys(s.owned).filter(k=>s.owned[k]>1e-7)])].sort();
-        const heldMarks=selectedBuy?heldBuyValuation(s,symbol,allocationCapital):null;
+        // A selected buy needs its target and every managed holding; a selected sell
+        // needs only its own quote. Unheld, unrelated targets cannot affect either.
+        const symbols=selectedBuy || selectedSell || operatorTrade?[symbol]:[...new Set([...p.targets.filter(t=>!symbol||t.symbol===symbol).map(t=>t.symbol),...Object.keys(s.owned).filter(k=>s.owned[k]>1e-7)])].sort();
+        const heldMarks=selectedBuy || selectedSell?heldValuation(s,symbol,allocationCapital):null;
         const rows=[]; const capitalMarks=new Map(); let managedValue=heldMarks?.value||0;
         for (const ticker of symbols) {
             let asset;
@@ -302,11 +305,12 @@ function createLongTermInvesting({ store, env=process.env, clientFactory, config
         const p=fresh.state.policy;
         const unmanaged=fresh.positions.reduce((n,h)=>n+(!fresh.owned[h.symbol]?h.value:0),0);
         const allocationCapital=Math.min(p.budget,Math.max(0,fresh.equity-unmanaged));
-        const heldMarks=selectedBuy?heldBuyValuation(fresh,order.symbol,allocationCapital):null;
+        const heldMarks=selectedBuy?heldValuation(fresh,order.symbol,allocationCapital):null;
         if (heldMarks?.sellFirst) throw fail('STATE_CHANGED','Complete and reconcile the sell adjustments before requesting a buy.');
         let managed=heldMarks?.value||0;
         for (const position of fresh.positions.filter(h=>fresh.owned[h.symbol]>0)) {
-            if (selectedBuy && position.symbol!==order.symbol) continue;
+            // Managed marks only fund buys; a sell must not depend on other holdings' quotes.
+            if ((selectedBuy || order.side==='sell') && position.symbol!==order.symbol) continue;
             const mark=position.symbol===order.symbol?q:await getProvenQuote({client:fresh.client,symbol:position.symbol,feed:'iex',now});
             quoteTimes.push(Date.parse(mark.sourceTimestamp));
             managed+=position.qty*mark.askPrice;
