@@ -78,9 +78,9 @@ for the commands, including the separate Portfolio Lab Python checks.
 
 ## Hard problems
 
-- **One fill, two delivery paths:** [canonicalized REST activity IDs](https://github.com/reviaro/stock-app/commit/bf424bbeade55eee7e15917894458775df95ade3) so WebSocket and REST reconciliation don't double-count a fill.
-- **Partial market-data bars:** [normalized finite Yahoo bars and strict JSON output](https://github.com/reviaro/stock-app/commit/c3f4955b786e5a71451e76c9af38f5376938b5bd) so missing values cannot break the Python-to-Node boundary.
-- **Cancel versus fill:** [fixed a cancel/fill race](https://github.com/reviaro/stock-app/commit/f728b1a593e8479943cb6beb5eff290d3a63e956) in the paper execution lifecycle.
+- **One fill, two delivery paths:** [canonicalized REST activity IDs](https://github.com/reviaro/oakline/commit/bf424bbeade55eee7e15917894458775df95ade3) so WebSocket and REST reconciliation don't double-count a fill.
+- **Partial market-data bars:** [normalized finite Yahoo bars and strict JSON output](https://github.com/reviaro/oakline/commit/c3f4955b786e5a71451e76c9af38f5376938b5bd) so missing values cannot break the Python-to-Node boundary.
+- **Cancel versus fill:** [fixed a cancel/fill race](https://github.com/reviaro/oakline/commit/f728b1a593e8479943cb6beb5eff290d3a63e956) in the paper execution lifecycle.
 
 ## Features
 
