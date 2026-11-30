@@ -602,9 +602,11 @@ when execution checks fail, including in automatic mode. `awaiting_confirmation`
 is reserved for an eligible decision under confirmation mode. The overview retains
 blocker reasons and the check time, distinguishes submitted, partially filled and
 filled orders, and identifies expired recommendations and policy changes that
-require fresh agent analysis. A selected decision checks its symbol and every
-managed holding; an unrelated, unheld target cannot block it. The full allocation
-preview still checks all targets so unsupported imports remain visible.
+require fresh agent analysis. A selected buy decision checks its symbol and every
+managed holding. A selected sell decision needs only its own quote, because other
+holdings cannot fund, size or cap a sale. An unrelated, unheld target cannot block
+either. The full allocation preview still checks all targets so unsupported
+imports remain visible.
 
 Automatic mode does not retry blocked decisions on a timer. Read the overview
 before retrying the same unchanged decision key; a revised policy or thesis needs

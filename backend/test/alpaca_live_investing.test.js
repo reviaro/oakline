@@ -541,3 +541,20 @@ test('live policy refuses agent caps and agent target tags',()=>{
     assert.equal('agentPicksMaxPct' in baseStore.validatePolicy({...valid,agentPicksMaxPct:0}),false);
     assert.equal('agentPicksMaxPct' in baseStore.validatePolicy(valid),false);
 });
+
+// An agent sell needs only its own quote; other holdings' quotes cannot fund,
+// size or cap a sale, so their market state must not block it.
+for (const [label,otherQuote] of [['wide spread',symbol=>({symbol,quote:{bp:100,ap:102,bs:100,as:100,t:new Date().toISOString()}})],
+    ['unavailable quote',()=>{throw Error('synthetic quote unavailable');}]]) {
+    test(`live agent sell ignores another managed holding's ${label} through execution`,async()=>{
+        const f=await fixture('automatic');
+        await f.store.savePolicy({...f.policy,targets:[{symbol:'AAPL',weightPct:10},{symbol:'HELD',weightPct:10}]},1,'ENABLE AUTOMATIC LIVE INVESTING');
+        f.state.positions=[{symbol:'AAPL',qty:'30',current_price:'100',side:'long',unrealized_pl:'0'},{symbol:'HELD',qty:'10',current_price:'100',side:'long',unrealized_pl:'0'}];
+        f.store.ownership=async()=>['AAPL','HELD'].map((symbol,i)=>({symbol,delta_qty:i?10:30,account_key:f.store.hash(f.account.id)}));
+        const quote=f.client.getLatestQuote;
+        f.client.getLatestQuote=async symbol=>symbol==='HELD'?otherQuote(symbol):quote(symbol);
+        const result=await f.service.decision({account_id:1,policyVersion:2,decisionKey:'live-isolated-sell-'+serial,symbol:'AAPL',side:'sell',reason:'Synthetic trim toward the saved target.'});
+        assert.deepEqual(result.plan.blockers,[]);assert.equal(result.status,'submitted');
+        assert.equal(f.state.submitted.length,1);assert.equal(f.state.submitted[0].symbol,'AAPL');assert.equal(f.state.submitted[0].side,'sell');
+    });
+}
