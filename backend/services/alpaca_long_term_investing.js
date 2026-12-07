@@ -16,6 +16,9 @@ const numeric = (value, label, fail) => {
     return Number(value);
 };
 const round = (n, digits = 2) => Math.round((n + Number.EPSILON) * 10**digits) / 10**digits;
+// Equity and quotes move between a preview and its execution re-checks. Allow a
+// tenth of the drift band for that noise, far below anything that rebalances.
+const noiseAllowance = (capital, policy) => capital * policy.driftPct / 100 * 0.1;
 const cleanOrder = row => ({ id:row.id, planId:row.plan_id, decisionKey:row.decision_key, symbol:row.symbol, side:row.side,
     qty:row.qty, limitPrice:row.limit_price, status:row.status, filledQty:row.filled_qty,
     filledAvgPrice:row.filled_avg_price, createdAt:row.created_at, updatedAt:row.updated_at });
@@ -206,7 +209,8 @@ function createLongTermInvesting({ store, env=process.env, clientFactory, config
             const limitPrice=bound?bound.limitPrice:direction==='buy'?ceilToTick(q.askPrice*1.001):floorToTick(q.bidPrice*0.999);
             const fractional=p.fractional && asset.fractionable===true;
             const factor=fractional?1e6:1;
-            const positionHeadroom=Math.max(0,allocationCapital*p.maxPositionPct/100-capitalValue);
+            // Size under the hard position cap so execution noise cannot push a buy past it.
+            const positionHeadroom=Math.max(0,allocationCapital*p.maxPositionPct/100-capitalValue-noiseAllowance(allocationCapital,p));
             let rawQty=Math.min(Math.abs(delta)/limitPrice,p.maxOrderValue/limitPrice,direction==='sell'?Math.min(owned,held?.qty||0):positionHeadroom/limitPrice);
             if (bound) rawQty=Math.min(rawQty,bound.qty);
             if (operatorTrade) {
@@ -328,11 +332,8 @@ function createLongTermInvesting({ store, env=process.env, clientFactory, config
             const gap=allocationCapital*weight/100-(fresh.owned[order.symbol]||0)*q.bidPrice;
             const driftPct=allocationCapital>0?gap/allocationCapital*100:0;
             const currentLimit=Math.min(order.limitPrice,ceilToTick(q.askPrice*1.001));
-            // A gap-sized buy fills its gap exactly, so equity noise between the
-            // preview and this snapshot must not refuse it. Allow an overshoot of a
-            // tenth of the drift band, far below anything that triggers a sell back.
-            const overshootTolerance=allocationCapital*p.driftPct/100*0.1;
-            if (!(gap>0 && driftPct>=p.driftPct && order.qty*order.limitPrice<=gap+overshootTolerance
+            // A gap-sized buy fills its gap exactly, so allow the noise overshoot.
+            if (!(gap>0 && driftPct>=p.driftPct && order.qty*order.limitPrice<=gap+noiseAllowance(allocationCapital,p)
                 && round(order.qty*currentLimit)>=p.minTradeValue)) {
                 throw fail('TARGET_CHANGED','The reviewed buy no longer fits the saved target or trade thresholds. Preview again.');
             }

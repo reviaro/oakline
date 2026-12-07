@@ -80,6 +80,21 @@ test('selected paper buy sized to its target gap tolerates a cent of equity nois
     assert.equal(f.state.submitted.length,1);
 });
 
+for (const [label,equity,refusal] of [['submits after a small equity dip','9995',null],['refuses after a material equity drop','9000','PAPER_POSITION_LIMIT']]) {
+    test(`selected paper buy sized to the position cap ${label}`,async()=>{
+        const f=await fixture();
+        await f.service.savePolicy({...f.policy,maxPositionPct:20,maxOrderValue:5000},1,'ENABLE PAPER INVESTING');
+        const plan=await f.service.preview({symbol:'AAPL',side:'buy'});
+        assert.deepEqual(plan.blockers,[]);
+        // The target equals the cap, so the order is sized by the remaining position headroom.
+        assert.ok(plan.nextOrder.notional>1950 && plan.nextOrder.notional<=2000);
+        f.account.equity=equity;
+        if (refusal) await assert.rejects(f.service.execute(plan.id,confirmation(plan)),{code:refusal});
+        else await f.service.execute(plan.id,confirmation(plan));
+        assert.equal(f.state.submitted.length,refusal?0:1);
+    });
+}
+
 async function gapSizedConfirmation(key) {
     const f=await fixture();
     // Budget above equity so allocation capital follows equity, as on a live account.
