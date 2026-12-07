@@ -16,6 +16,9 @@ const numeric = (value, label, fail) => {
     return Number(value);
 };
 const round = (n, digits = 2) => Math.round((n + Number.EPSILON) * 10**digits) / 10**digits;
+// Equity and quotes move between a preview and its execution re-checks. Allow a
+// tenth of the drift band for that noise, far below anything that rebalances.
+const noiseAllowance = (capital, policy) => capital * policy.driftPct / 100 * 0.1;
 const cleanOrder = row => ({ id:row.id, planId:row.plan_id, decisionKey:row.decision_key, symbol:row.symbol, side:row.side,
     qty:row.qty, limitPrice:row.limit_price, status:row.status, filledQty:row.filled_qty,
     filledAvgPrice:row.filled_avg_price, createdAt:row.created_at, updatedAt:row.updated_at });
@@ -149,7 +152,7 @@ function createLongTermInvesting({ store, env=process.env, clientFactory, config
         }
         return {value,sellFirst};
     }
-    async function preview({decisionKey=null,symbol=null,side=null,targetWeightPct=null,operatorQty=null}={}) {
+    async function preview({decisionKey=null,symbol=null,side=null,targetWeightPct=null,operatorQty=null,reviewedOrder=null}={}) {
         const s=await snapshot();
         // An agent-sized pick is evaluated against its proposed target; the
         // saved policy changes only when its order is reserved.
@@ -200,11 +203,16 @@ function createLongTermInvesting({ store, env=process.env, clientFactory, config
             const targetValue=allocationCapital*target/100;
             const delta=targetValue-currentValue;
             const direction=operatorTrade?side:delta>=0?'buy':'sell';
-            const limitPrice=direction==='buy'?ceilToTick(q.askPrice*1.001):floorToTick(q.bidPrice*0.999);
+            // Refreshing a confirmed order keeps the limit the operator reviewed and
+            // never grows past the reviewed size, so market noise cannot refuse it.
+            const bound=reviewedOrder?.symbol===ticker && reviewedOrder.side===direction?reviewedOrder:null;
+            const limitPrice=bound?bound.limitPrice:direction==='buy'?ceilToTick(q.askPrice*1.001):floorToTick(q.bidPrice*0.999);
             const fractional=p.fractional && asset.fractionable===true;
             const factor=fractional?1e6:1;
-            const positionHeadroom=Math.max(0,allocationCapital*p.maxPositionPct/100-capitalValue);
+            // Size under the hard position cap so execution noise cannot push a buy past it.
+            const positionHeadroom=Math.max(0,allocationCapital*p.maxPositionPct/100-capitalValue-noiseAllowance(allocationCapital,p));
             let rawQty=Math.min(Math.abs(delta)/limitPrice,p.maxOrderValue/limitPrice,direction==='sell'?Math.min(owned,held?.qty||0):positionHeadroom/limitPrice);
+            if (bound) rawQty=Math.min(rawQty,bound.qty);
             if (operatorTrade) {
                 const sellable=Math.min(owned,Number(held?.qty)||0);
                 rawQty=operatorQty;
@@ -273,7 +281,7 @@ function createLongTermInvesting({ store, env=process.env, clientFactory, config
             // Slow research refreshes must finish before starting the short quote
             // window. Only an explicit approval or agent request reaches here.
             const checkedResearch=await researchDecisions.validateForExecution(evidenceKey(plan.decisionKey),order.symbol,{now,getFreshPacket:getFreshResearchPacket});
-            const refreshed=await previewDecision(plan.decisionKey);
+            const refreshed=await previewDecision(plan.decisionKey,automatic?null:order);
             const refreshedRecord=await store.getPlan(refreshed.id);
             if(!refreshedRecord || JSON.parse(refreshedRecord.plan_json).accountKey!==plan.accountKey) {
                 throw fail('ACCOUNT_CHANGED','The broker account changed since this recommendation was previewed. Review the account and build a fresh preview.');
@@ -324,7 +332,8 @@ function createLongTermInvesting({ store, env=process.env, clientFactory, config
             const gap=allocationCapital*weight/100-(fresh.owned[order.symbol]||0)*q.bidPrice;
             const driftPct=allocationCapital>0?gap/allocationCapital*100:0;
             const currentLimit=Math.min(order.limitPrice,ceilToTick(q.askPrice*1.001));
-            if (!(gap>0 && driftPct>=p.driftPct && order.qty<=gap/order.limitPrice+1e-10
+            // A gap-sized buy fills its gap exactly, so allow the noise overshoot.
+            if (!(gap>0 && driftPct>=p.driftPct && order.qty*order.limitPrice<=gap+noiseAllowance(allocationCapital,p)
                 && round(order.qty*currentLimit)>=p.minTradeValue)) {
                 throw fail('TARGET_CHANGED','The reviewed buy no longer fits the saved target or trade thresholds. Preview again.');
             }
@@ -422,13 +431,13 @@ function createLongTermInvesting({ store, env=process.env, clientFactory, config
         }
         return {plan,status:plan.blockers.length?'blocked':'awaiting_confirmation',blockers:plan.blockers,awaitingConfirmation:!plan.blockers.length && state.policy.executionMode==='confirm'};
     }
-    async function previewDecision(key) {
+    async function previewDecision(key,reviewedOrder=null) {
         const d=await store.getDecision(key);
         if (!d) throw fail('DECISION_NOT_FOUND','Decision not found.',404);
         const state=await store.settings();
         if (d.policy_version!==state.version) throw fail('POLICY_CHANGED',`This decision used policy ${d.policy_version}; the current policy is ${state.version}. Ask the strategy agent for a new decision under the current policy.`);
         await researchDecisions.validateStored(evidenceKey(key),d.symbol,now());
-        return preview({decisionKey:key,symbol:d.symbol,side:d.side,targetWeightPct:d.target_weight_pct??null});
+        return preview({decisionKey:key,symbol:d.symbol,side:d.side,targetWeightPct:d.target_weight_pct??null,reviewedOrder});
     }
     async function cancel(id) {
         const state=await store.settings(); const client=clientFactory(); const account=await client.getAccount(); requireAccount(account,state);
@@ -472,6 +481,7 @@ function createLongTermInvesting({ store, env=process.env, clientFactory, config
         const current=await store.settings();
         return store.savePolicy({...current.policy,paused:true},expectedVersion,'');
     }
-    return {overview,preview,execute,decision,previewDecision,...(environment==='paper'?{previewOperatorTrade}:{}),cancel,simulatorDraft,adopt,pause,savePolicy:store.savePolicy};
+    // Only a confirmed execution may bound a refresh by its reviewed order.
+    return {overview,preview,execute,decision,previewDecision:key=>previewDecision(key),...(environment==='paper'?{previewOperatorTrade}:{}),cancel,simulatorDraft,adopt,pause,savePolicy:store.savePolicy};
 }
 module.exports={createLongTermInvesting,orderObservation,cleanOrder};

@@ -68,6 +68,62 @@ for (const [reason,shares,equity] of [['oversized',5,2800],['below drift',18,960
     });
 }
 
+test('selected paper buy sized to its target gap tolerates a cent of equity noise before execution',async()=>{
+    const f=await fixture();
+    await f.service.savePolicy({...f.policy,maxOrderValue:5000},1,'ENABLE PAPER INVESTING');
+    const plan=await f.service.preview({symbol:'AAPL',side:'buy'});
+    assert.deepEqual(plan.blockers,[]);
+    // The order fills the whole gap, so any equity downtick shrinks the gap below it.
+    assert.ok(Math.abs(plan.nextOrder.notional-plan.nextOrder.targetValue)<0.01);
+    f.account.equity='9999.99';
+    await f.service.execute(plan.id,confirmation(plan));
+    assert.equal(f.state.submitted.length,1);
+});
+
+for (const [label,equity,refusal] of [['submits after a small equity dip','9995',null],['refuses after a material equity drop','9000','PAPER_POSITION_LIMIT']]) {
+    test(`selected paper buy sized to the position cap ${label}`,async()=>{
+        const f=await fixture();
+        await f.service.savePolicy({...f.policy,maxPositionPct:20,maxOrderValue:5000},1,'ENABLE PAPER INVESTING');
+        const plan=await f.service.preview({symbol:'AAPL',side:'buy'});
+        assert.deepEqual(plan.blockers,[]);
+        // The target equals the cap, so the order is sized by the remaining position headroom.
+        assert.ok(plan.nextOrder.notional>1950 && plan.nextOrder.notional<=2000);
+        f.account.equity=equity;
+        if (refusal) await assert.rejects(f.service.execute(plan.id,confirmation(plan)),{code:refusal});
+        else await f.service.execute(plan.id,confirmation(plan));
+        assert.equal(f.state.submitted.length,refusal?0:1);
+    });
+}
+
+async function gapSizedConfirmation(key) {
+    const f=await fixture();
+    // Budget above equity so allocation capital follows equity, as on a live account.
+    await f.service.savePolicy({...f.policy,budget:20000,maxOrderValue:5000},1,'ENABLE PAPER INVESTING');
+    const result=await f.service.decision(await agentDecision(f,{key,symbol:'AAPL',policyVersion:2}));
+    assert.equal(result.awaitingConfirmation,true);
+    assert.ok(Math.abs(result.plan.nextOrder.notional-result.plan.nextOrder.targetValue)<0.01);
+    return {...f,plan:result.plan};
+}
+const quoteAsk=(f,ask)=>{f.client.getLatestQuote=async symbol=>({symbol,quote:{bp:100,ap:ask,bs:100,as:100,t:new Date(Date.now()-100).toISOString()}});};
+
+for (const [label,move] of [['equity ticks up',f=>{f.account.equity='10001';}],['the ask ticks up a cent',f=>quoteAsk(f,100.03)]]) {
+    test(`confirmed paper decision submits within the reviewed order when ${label}`,async()=>{
+        const f=await gapSizedConfirmation('confirm-noise-'+label.replace(/\W+/g,'-'));
+        move(f);
+        await f.service.execute(f.plan.id,confirmation(f.plan));
+        assert.equal(f.state.submitted.length,1);
+        assert.ok(Number(f.state.submitted[0].qty)<=f.plan.nextOrder.qty);
+        assert.equal(Number(f.state.submitted[0].limit_price),f.plan.nextOrder.limitPrice);
+    });
+}
+
+test('confirmed paper decision refuses when the market moves past the reviewed limit',async()=>{
+    const f=await gapSizedConfirmation('confirm-past-limit');
+    quoteAsk(f,100.2);
+    await assert.rejects(f.service.execute(f.plan.id,confirmation(f.plan)),{code:'PAPER_PRICE_CHANGED'});
+    assert.equal(f.state.submitted.length,0);
+});
+
 test('operator trades require manual confirmation; racing previews reserve only once',async()=>{
     const f=await heldFixture();
     const plans=await Promise.all([f.service.previewOperatorTrade({symbol:'AAPL',side:'buy',qty:1}),f.service.previewOperatorTrade({symbol:'AAPL',side:'buy',qty:1})]);

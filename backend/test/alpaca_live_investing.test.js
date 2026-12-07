@@ -457,13 +457,18 @@ test('a recommendation older than 24 hours cannot be revived by a fresh executio
 });
 
 test('approval refresh never increases the price or quantity the operator reviewed',async()=>{
-    for(const price of [101,99]) {
-        const f=await agedRecommendation(1);f.state.price=price;
-        await assert.rejects(f.service.execute(f.plan.id,confirms(f.plan)),{code:'LIVE_REVIEW_CHANGED'});
-        assert.equal(f.state.submitted.length,0);
-        const d=(await f.service.overview()).decisions.find(d=>d.decision_key===f.key);assert.equal(d.status,'blocked');
-        assert.match(d.blockers[0],/price or size you reviewed/);
-    }
+    // A market beyond the reviewed limit refuses the approval.
+    const above=await agedRecommendation(1);above.state.price=101;
+    await assert.rejects(above.service.execute(above.plan.id,confirms(above.plan)),{code:'LIVE_PRICE_CHANGED'});
+    assert.equal(above.state.submitted.length,0);
+    const d=(await above.service.overview()).decisions.find(d=>d.decision_key===above.key);assert.equal(d.status,'blocked');
+    assert.match(d.blockers[0],/moved beyond the approved limit/);
+    // A cheaper market would size a larger order; the approval stays within the reviewed one.
+    const below=await agedRecommendation(1);below.state.price=99;
+    await below.service.execute(below.plan.id,confirms(below.plan));
+    assert.equal(below.state.submitted.length,1);
+    assert.ok(Number(below.state.submitted[0].qty)<=below.plan.nextOrder.qty);
+    assert.equal(Number(below.state.submitted[0].limit_price),below.plan.nextOrder.limitPrice);
 });
 
 for(const [label,research] of [
