@@ -68,6 +68,18 @@ for (const [reason,shares,equity] of [['oversized',5,2800],['below drift',18,960
     });
 }
 
+test('selected paper buy sized to its target gap tolerates a cent of equity noise before execution',async()=>{
+    const f=await fixture();
+    await f.service.savePolicy({...f.policy,maxOrderValue:5000},1,'ENABLE PAPER INVESTING');
+    const plan=await f.service.preview({symbol:'AAPL',side:'buy'});
+    assert.deepEqual(plan.blockers,[]);
+    // The order fills the whole gap, so any equity downtick shrinks the gap below it.
+    assert.ok(Math.abs(plan.nextOrder.notional-plan.nextOrder.targetValue)<0.01);
+    f.account.equity='9999.99';
+    await f.service.execute(plan.id,confirmation(plan));
+    assert.equal(f.state.submitted.length,1);
+});
+
 test('operator trades require manual confirmation; racing previews reserve only once',async()=>{
     const f=await heldFixture();
     const plans=await Promise.all([f.service.previewOperatorTrade({symbol:'AAPL',side:'buy',qty:1}),f.service.previewOperatorTrade({symbol:'AAPL',side:'buy',qty:1})]);

@@ -324,7 +324,11 @@ function createLongTermInvesting({ store, env=process.env, clientFactory, config
             const gap=allocationCapital*weight/100-(fresh.owned[order.symbol]||0)*q.bidPrice;
             const driftPct=allocationCapital>0?gap/allocationCapital*100:0;
             const currentLimit=Math.min(order.limitPrice,ceilToTick(q.askPrice*1.001));
-            if (!(gap>0 && driftPct>=p.driftPct && order.qty<=gap/order.limitPrice+1e-10
+            // A gap-sized buy fills its gap exactly, so equity noise between the
+            // preview and this snapshot must not refuse it. Allow an overshoot of a
+            // tenth of the drift band, far below anything that triggers a sell back.
+            const overshootTolerance=allocationCapital*p.driftPct/100*0.1;
+            if (!(gap>0 && driftPct>=p.driftPct && order.qty*order.limitPrice<=gap+overshootTolerance
                 && round(order.qty*currentLimit)>=p.minTradeValue)) {
                 throw fail('TARGET_CHANGED','The reviewed buy no longer fits the saved target or trade thresholds. Preview again.');
             }
