@@ -4,8 +4,11 @@ const { applyTargetChange } = require('./long_term_target_changes');
 
 const DEFAULT_POLICY = Object.freeze({ budget: 0, reservePct: 10, maxPositionPct: 25, maxOrderValue: 500,
     minTradeValue: 25, driftPct: 2, maxSpreadBps: 50, fractional: true, paused: true, executionMode: 'confirm', targets: [] });
+const PAPER_DEFAULT_POLICY = Object.freeze({ budget: 0, reservePct: 10, maxPositionPct: 25, maxOrderValue: 500,
+    minTradeValue: 25, driftPct: 2, fractional: true, paused: true, executionMode: 'confirm', targets: [] });
 function createLongTermStore({ environment = 'live' } = {}) {
     if (!['live', 'paper'].includes(environment)) throw new Error('Unsupported investing environment');
+    const defaultPolicy = environment === 'paper' ? PAPER_DEFAULT_POLICY : DEFAULT_POLICY;
     const tablePrefix = environment === 'live' ? 'alpaca_live_' : 'alpaca_paper_long_term_';
     // SQL is shared, but the namespace is selected only from these fixed names.
     // Parameters never select tables, and paper cannot touch the live ledger.
@@ -28,7 +31,8 @@ const hash = value => crypto.createHash('sha256').update(String(value)).digest('
 const finalStatuses = new Set(['filled', 'canceled', 'expired', 'rejected']);
 function validatePolicy(input, { allowEmptyTargets = false } = {}) {
     const p = {};
-    for (const [key, min, max] of [['budget',0,1e9],['reservePct',0,100],['maxPositionPct',1,100],['maxOrderValue',1,1e7],['minTradeValue',1,1e6],['driftPct',0.1,20],['maxSpreadBps',1,100]]) {
+    const numericFields = [['budget',0,1e9],['reservePct',0,100],['maxPositionPct',1,100],['maxOrderValue',1,1e7],['minTradeValue',1,1e6],['driftPct',0.1,20],...(environment === 'paper' ? [] : [['maxSpreadBps',1,100]])];
+    for (const [key, min, max] of numericFields) {
         if (typeof input?.[key] !== 'number' || !Number.isFinite(input[key]) || input[key] < min || input[key] > max) throw fail('INVALID_POLICY', 'Invalid ' + key + '.', 400);
         p[key] = input[key];
     }
@@ -76,7 +80,7 @@ async function init() {
             const decisionColumns = new Set((await all(c, 'PRAGMA table_info(alpaca_investing_decisions)')).map(row => row.name));
             if (!decisionColumns.has('target_weight_pct')) await run(c, 'ALTER TABLE alpaca_investing_decisions ADD COLUMN target_weight_pct REAL');
         }
-        await run(c, 'INSERT OR IGNORE INTO alpaca_investing_settings(id,version,policy_json,account_key) VALUES (1,0,?,NULL)', [JSON.stringify(DEFAULT_POLICY)]);
+        await run(c, 'INSERT OR IGNORE INTO alpaca_investing_settings(id,version,policy_json,account_key) VALUES (1,0,?,NULL)', [JSON.stringify(defaultPolicy)]);
         for (const [table,required] of Object.entries({
             alpaca_investing_settings:['id','version','policy_json','account_key','sequence'],
             alpaca_investing_plans:['id','account_key','policy_version','expires_at','plan_json'],
@@ -94,8 +98,14 @@ async function init() {
 async function state(c) {
     const row = (await all(c, 'SELECT * FROM alpaca_investing_settings WHERE id=1'))[0];
     if (!row) throw fail('SCHEMA_UNAVAILABLE', 'Long-term investing needs database initialization.', 503);
-    const policy = JSON.parse(row.policy_json);
-    return { version: row.version, policy: environment === 'paper' ? { agentPicksMaxPct: 0, ...policy } : policy, accountKey: row.account_key, sequence:row.sequence };
+    const parsed = JSON.parse(row.policy_json);
+    let policy = parsed;
+    if (environment === 'paper') {
+        const { maxSpreadBps: _dropped, ...rest } = parsed;
+        void _dropped;
+        policy = { agentPicksMaxPct: 0, ...rest };
+    }
+    return { version: row.version, policy, accountKey: row.account_key, sequence:row.sequence };
 }
 const event = (c, action, detail) => run(c, 'INSERT INTO alpaca_investing_events(action,detail_json,created_at) VALUES(?,?,?)', [action, JSON.stringify(detail), new Date().toISOString()]);
 async function savePolicy(input, expectedVersion, confirmation) {
@@ -289,7 +299,7 @@ async function transferLegacy(input) {
         return {...result,transferredPlans:input.plans.map(p=>({version:p.version,id:p.id}))};
     });
 }
-return { init, settings, savePolicy, orders, getPlan, savePlan, reserveOrder, dispatchOrder, updateOrder, hash, finalStatuses, DEFAULT_POLICY, validatePolicy, saveDecision, decisions, getDecision, recordDecisionCheck, ownership, adopt, handovers, transferLegacy };
+return { init, settings, savePolicy, orders, getPlan, savePlan, reserveOrder, dispatchOrder, updateOrder, hash, finalStatuses, DEFAULT_POLICY: defaultPolicy, validatePolicy, saveDecision, decisions, getDecision, recordDecisionCheck, ownership, adopt, handovers, transferLegacy };
 
 }
 module.exports = { createLongTermStore, DEFAULT_POLICY };

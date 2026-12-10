@@ -16,7 +16,7 @@ vi.mock('@/components/investing/PaperPortfolioPanels', () => ({ PaperPortfolioPa
   <div>Paper portfolio review<button type="button" onClick={() => onSell?.('VTI', 3)}>Mock sell VTI</button></div> }))
 const baseline = (): InvestingOverview => ({ configuration: { configured: false, accountBound: false, tradingEnabled: false, environment: 'paper' },
   version: 0, policy: { budget: 0, reservePct: 10, maxPositionPct: 25, maxOrderValue: 500, minTradeValue: 25, driftPct: 2,
-    maxSpreadBps: 50, fractional: true, paused: true, executionMode: 'confirm', targets: [] },
+    fractional: true, paused: true, executionMode: 'confirm', targets: [] },
   connected: false, blockers: ['Add separate paper credentials on the server.'], positions: [], orders: [], decisions: [] })
 const fillTrade = (symbol: string, shares: string) => {
   fireEvent.change(screen.getByLabelText('Trade symbol'), { target: { value: symbol } })
@@ -91,13 +91,13 @@ describe('Long-term paper workspace', () => {
     const data = baseline(); data.connected = data.configuration.tradingEnabled = true
     data.blockers = []; data.policy.paused = false; data.policy.targets = [{ symbol: 'SPY', weightPct: 15 }]; hooks.overview.data = data
     hooks.manualPreview.mutateAsync.mockResolvedValue({ id: 'manual', policyVersion: data.version,
-      blockers: reason === 'blocked' ? ['Spread exceeds policy'] : [], expiresAt: new Date(Date.now() + (reason === 'expired' ? -1 : 60000)).toISOString(),
+      blockers: reason === 'blocked' ? ['Exceeds maximum order'] : [], expiresAt: new Date(Date.now() + (reason === 'expired' ? -1 : 60000)).toISOString(),
       nextOrder: { side: 'buy', symbol: reason === 'wrong target' ? 'QQQ' : 'SPY', qty: 1, limitPrice: 100, notional: 100 } })
     render(<AlpacaPaperPage />)
     fillTrade('SPY', '1')
     fireEvent.click(screen.getByRole('button', { name: 'Preview trade' }))
     fireEvent.change(await screen.findByLabelText('Type BUY SPY PAPER'), { target: { value: 'BUY SPY PAPER' } })
-    if (reason === 'blocked') expect(screen.getByText('Spread exceeds policy')).toBeVisible()
+    if (reason === 'blocked') expect(screen.getByText('Exceeds maximum order')).toBeVisible()
     if (reason === 'expired') expect(screen.getByText(/— expired/)).toBeVisible()
     expect(screen.getByRole('button', { name: 'Submit paper buy' })).toBeDisabled()
     expect(hooks.manualExecute.mutateAsync).not.toHaveBeenCalled()
@@ -251,6 +251,15 @@ describe('Long-term paper workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Review current order' }))
     expect(hooks.preview.mutate).toHaveBeenCalledWith({ decisionKey: 'synthetic-decision' })
     expect(hooks.execute.mutate).not.toHaveBeenCalled()
+  })
+  it('omits maximum spread on paper and does not send maxSpreadBps when saving', () => {
+    hooks.overview.data = { ...baseline(), policy: { ...baseline().policy, maxSpreadBps: 50 } }
+    render(<AlpacaPaperPage />)
+    expect(screen.queryByLabelText('Maximum spread (bps)')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Save paper policy' }))
+    expect(hooks.policy.mutate).toHaveBeenCalledTimes(1)
+    const sentPolicy = hooks.policy.mutate.mock.calls[0][0].policy
+    expect(Object.hasOwn(sentPolicy, 'maxSpreadBps')).toBe(false)
   })
   it('keeps paper controls available without live authenticator verification', () => {
     hooks.security.data = { authenticated: false, mfaConfigured: false, recentMfa: false, recentAuthUntil: '' }

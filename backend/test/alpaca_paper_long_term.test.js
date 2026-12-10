@@ -119,7 +119,7 @@ for (const [label,move] of [['equity ticks up',f=>{f.account.equity='10001';}],[
 
 test('confirmed paper decision refuses when the market moves past the reviewed limit',async()=>{
     const f=await gapSizedConfirmation('confirm-past-limit');
-    quoteAsk(f,100.2);
+    quoteAsk(f,101.2);
     await assert.rejects(f.service.execute(f.plan.id,confirmation(f.plan)),{code:'PAPER_PRICE_CHANGED'});
     assert.equal(f.state.submitted.length,0);
 });
@@ -252,11 +252,11 @@ test('paper automatic refusals report blockers instead of asking the operator to
     const seen=[];
     const getAsset=f.client.getAsset;
     f.client.getAsset=async symbol=>{seen.push(symbol);if(symbol==='FXAIX')throw Object.assign(Error('not found'),{brokerStatus:404});return getAsset(symbol);};
-    f.client.getLatestQuote=async symbol=>({symbol,quote:{bp:100,ap:102,bs:100,as:100,t:new Date().toISOString()}});
-    const result=await f.service.decision({account_id:1,policyVersion:2,decisionKey:'paper-spread-refusal',symbol:'AAPL',side:'buy',reason:'Synthetic paper allocation review.',analysis});
+    f.client.getLatestQuote=async symbol=>({symbol,quote:{bp:0.5,ap:0.51,bs:100,as:100,t:new Date().toISOString()}});
+    const result=await f.service.decision({account_id:1,policyVersion:2,decisionKey:'paper-price-floor-refusal',symbol:'AAPL',side:'buy',reason:'Synthetic paper allocation review.',analysis});
     assert.equal(result.status,'blocked');assert.equal(result.awaitingConfirmation,false);
-    assert.ok(result.blockers.some(b=>b.startsWith('AAPL:')));assert.deepEqual(seen,['AAPL']);assert.equal(f.state.submitted.length,0);
-    const saved=(await f.service.overview()).decisions.find(d=>d.decision_key==='paper-spread-refusal');
+    assert.ok(result.blockers.some(b=>b.startsWith('AAPL:') && b.includes('$1 price floor')));assert.deepEqual(seen,['AAPL']);assert.equal(f.state.submitted.length,0);
+    const saved=(await f.service.overview()).decisions.find(d=>d.decision_key==='paper-price-floor-refusal');
     assert.equal(saved.status,'blocked');assert.deepEqual(saved.blockers,result.blockers);
 });
 
@@ -392,7 +392,7 @@ test('agent picks are refused in confirm mode, over the cap and on operator targ
 test('a blocked agent pick leaves no target',async()=>{
     const f=await fixture();const version=await automaticWithCap(f);
     const quote=f.client.getLatestQuote;
-    f.client.getLatestQuote=async symbol=>symbol==='VTI'?{symbol,quote:{bp:100,ap:101,bs:100,as:100,t:new Date(Date.now()-100).toISOString()}}:quote(symbol);
+    f.client.getLatestQuote=async symbol=>symbol==='VTI'?{symbol,quote:{bp:0.5,ap:0.51,bs:100,as:100,t:new Date(Date.now()-100).toISOString()}}:quote(symbol);
     const r=await f.service.decision(await agentDecision(f,{key:'pick-blocked-0001',symbol:'VTI',targetWeightPct:10,policyVersion:version}));
     assert.equal(r.status,'blocked'); assert.equal(f.state.submitted.length,0);
     const s=await f.store.settings();
@@ -424,12 +424,12 @@ test('operator trades are sized by shares, skip rebalancing thresholds and set t
     const buy=await f.service.previewOperatorTrade({symbol:'VTI',side:'buy',qty:2});
     assert.equal(buy.operatorTrade,true);
     assert.equal(buy.nextOrder.qty,2); assert.equal(buy.nextOrder.side,'buy'); assert.deepEqual(buy.blockers,[]);
-    assert.deepEqual(buy.targetChange,{symbol:'VTI',weightPct:2,actor:'operator',previous:null});
+    assert.deepEqual(buy.targetChange,{symbol:'VTI',weightPct:2.02,actor:'operator',previous:null});
     await assert.rejects(f.service.execute(buy.id,{automatic:true}),{code:'PAPER_CONFIRMATION_REQUIRED'});
     await f.service.execute(buy.id,confirmation(buy));
     assert.equal(f.state.submitted.at(-1).symbol,'VTI');
     const s=await f.store.settings();
-    assert.equal(s.version,3); assert.deepEqual(s.policy.targets.find(t=>t.symbol==='VTI'),{symbol:'VTI',weightPct:2});
+    assert.equal(s.version,3); assert.deepEqual(s.policy.targets.find(t=>t.symbol==='VTI'),{symbol:'VTI',weightPct:2.02});
 });
 
 test('operator trade limits block with clear reasons',async()=>{
@@ -557,7 +557,7 @@ for (const [label,otherQuote] of [['wide spread',symbol=>({symbol,quote:{bp:100,
     });
 }
 
-test('paper agent sell still refuses its own wide spread',async()=>{
+test('paper agent sell proceeds despite its own wide spread',async()=>{
     const f=await fixture();const research=require('../services/research_store');
     await f.service.savePolicy({...f.policy,executionMode:'automatic',targets:[{symbol:'AAPL',weightPct:10}]},1,'ENABLE AUTOMATIC PAPER INVESTING');
     f.state.positions=[{symbol:'AAPL',qty:'30',current_price:'100',side:'long',unrealized_pl:'0'}];
@@ -567,6 +567,127 @@ test('paper agent sell still refuses its own wide spread',async()=>{
     const analysis={packetId:packet.id,contentHash:packet.contentHash,strategyVersion:'paper-own-spread-sell-v1',analyzedAt:new Date().toISOString(),model:'synthetic-model',
         claims:[{path:'data.info.price',value:100}],assumptions:['Synthetic overweight remains'],alternatives:['Hold the overweight position'],invalidation:'The overweight is resolved.'};
     const result=await f.service.decision({account_id:1,policyVersion:2,decisionKey:'paper-own-spread-sell-'+serial,symbol:'AAPL',side:'sell',reason:'Synthetic trim toward the saved target.',analysis});
-    assert.equal(result.status,'blocked');assert.ok(result.blockers.some(b=>b.startsWith('AAPL:') && b.includes('spread 200 bps')));
+    assert.deepEqual(result.plan.blockers,[]);assert.equal(result.status,'submitted');
+    assert.equal(f.state.submitted.length,1);assert.equal(f.state.submitted[0].symbol,'AAPL');assert.equal(f.state.submitted[0].side,'sell');
+});
+
+test('paper agent buy proceeds despite a wide spread on its own quote',async()=>{
+    const f=await fixture();
+    await f.service.savePolicy({...f.policy,executionMode:'automatic'},1,'ENABLE AUTOMATIC PAPER INVESTING');
+    f.client.getLatestQuote=async symbol=>({symbol,quote:{bp:100,ap:103,bs:100,as:100,t:new Date().toISOString()}});
+    const result=await f.service.decision(await agentDecision(f,{key:'paper-wide-spread-buy-'+serial,symbol:'AAPL',side:'buy',policyVersion:2}));
+    assert.deepEqual(result.plan.blockers,[]);assert.equal(result.status,'submitted');
+    assert.equal(f.state.submitted.length,1);assert.equal(f.state.submitted[0].symbol,'AAPL');assert.equal(f.state.submitted[0].side,'buy');
+});
+
+test('paper manual operator buy and sell proceed despite a wide spread',async()=>{
+    const f=await fixture();
+    f.client.getLatestQuote=async symbol=>({symbol,quote:{bp:100,ap:103,bs:100,as:100,t:new Date().toISOString()}});
+    const buy=await f.service.previewOperatorTrade({symbol:'VTI',side:'buy',qty:2});
+    assert.deepEqual(buy.blockers,[]);assert.equal(buy.nextOrder.side,'buy');assert.equal(buy.nextOrder.symbol,'VTI');
+    await f.service.execute(buy.id,confirmation(buy));
+    assert.equal(f.state.submitted.length,1);assert.equal(f.state.submitted[0].side,'buy');
+    for (const o of await f.store.orders()) if (!f.store.finalStatuses.has(o.status)) await f.store.updateOrder(o.id,{status:'filled',filled_qty:o.qty});
+    f.state.positions=[{symbol:'VTI',qty:'2',current_price:'100',side:'long',unrealized_pl:'0'}];
+    const sell=await f.service.previewOperatorTrade({symbol:'VTI',side:'sell',qty:2});
+    assert.deepEqual(sell.blockers,[]);assert.equal(sell.nextOrder.side,'sell');assert.equal(sell.nextOrder.symbol,'VTI');
+    await f.service.execute(sell.id,confirmation(sell));
+    assert.equal(f.state.submitted.length,2);assert.equal(f.state.submitted[1].side,'sell');
+});
+
+test('paper policy accepts and drops maxSpreadBps on save and strips it from stored policy_json on overview',async()=>{
+    const f=await fixture();
+    assert.equal(Object.hasOwn(baseStore.DEFAULT_POLICY,'maxSpreadBps'),false);
+    const saved=await f.service.savePolicy({...f.policy,maxSpreadBps:50},1,'ENABLE PAPER INVESTING');
+    assert.equal(Object.hasOwn(saved.policy,'maxSpreadBps'),false);
+    const savedWide=await f.service.savePolicy({...f.policy,maxSpreadBps:500},2,'ENABLE PAPER INVESTING');
+    assert.equal(Object.hasOwn(savedWide.policy,'maxSpreadBps'),false);
+    const conn=db.getDb();
+    try {
+        const legacyPolicy={...savedWide.policy,maxSpreadBps:50};
+        await new Promise((resolve,reject)=>conn.run('UPDATE alpaca_paper_long_term_settings SET policy_json=? WHERE id=1',[JSON.stringify(legacyPolicy)],e=>e?reject(e):resolve()));
+    } finally { await new Promise(resolve=>conn.close(resolve)); }
+    const view=await f.service.overview();
+    assert.equal(Object.hasOwn(view.policy,'maxSpreadBps'),false);
+    assert.equal(Object.hasOwn((await f.store.settings()).policy,'maxSpreadBps'),false);
+});
+
+test('paper price floor blocks bids below $1 and execute-time limit re-check throws PAPER_PRICE_CHANGED',async()=>{
+    const f=await fixture();
+    f.client.getLatestQuote=async symbol=>({symbol,quote:{bp:0.5,ap:0.51,bs:100,as:100,t:new Date().toISOString()}});
+    const floorPlan=await f.service.preview({symbol:'AAPL',side:'buy'});
+    assert.ok(floorPlan.blockers.some(b=>b.startsWith('AAPL:') && b.includes('$1 price floor') && !/spread/i.test(b)));
+    await assert.rejects(f.service.execute(floorPlan.id,{confirmation:'BUY AAPL PAPER'}),{code:'PAPER_PLAN_BLOCKED'});
+    f.client.getLatestQuote=async symbol=>({symbol,quote:{bp:100,ap:103,bs:100,as:100,t:new Date().toISOString()}});
+    const buyPlan=await f.service.preview({symbol:'AAPL',side:'buy'});
+    assert.deepEqual(buyPlan.blockers,[]);
+    f.client.getLatestQuote=async symbol=>({symbol,quote:{bp:100,ap:105,bs:100,as:100,t:new Date().toISOString()}});
+    await assert.rejects(f.service.execute(buyPlan.id,confirmation(buyPlan)),err=>{
+        assert.equal(err.code,'PAPER_PRICE_CHANGED');
+        assert.equal(/spread/i.test(err.message),false);
+        return true;
+    });
+    assert.equal(f.state.submitted.length,0);
+});
+
+test('confirmed paper manual buy and sell tolerate a ~0.5% price move between preview and execute',async()=>{
+    const buyFx=await fixture();
+    buyFx.client.getLatestQuote=async symbol=>({symbol,quote:{bp:99.98,ap:100.00,bs:100,as:100,t:new Date(Date.now()-100).toISOString()}});
+    const buy=await buyFx.service.previewOperatorTrade({symbol:'VTI',side:'buy',qty:2});
+    assert.deepEqual(buy.blockers,[]);
+    assert.equal(buy.nextOrder.limitPrice,101);
+    buyFx.client.getLatestQuote=async symbol=>({symbol,quote:{bp:100.48,ap:100.50,bs:100,as:100,t:new Date(Date.now()-100).toISOString()}});
+    await buyFx.service.execute(buy.id,confirmation(buy));
+    assert.equal(buyFx.state.submitted.length,1);
+    assert.equal(buyFx.state.submitted[0].side,'buy');
+    assert.equal(Number(buyFx.state.submitted[0].limit_price),101);
+
+    const sellFx=await fixture();
+    await heldVti(sellFx,2);
+    sellFx.client.getLatestQuote=async symbol=>({symbol,quote:{bp:100.00,ap:100.02,bs:100,as:100,t:new Date(Date.now()-100).toISOString()}});
+    const sell=await sellFx.service.previewOperatorTrade({symbol:'VTI',side:'sell',qty:2});
+    assert.deepEqual(sell.blockers,[]);
+    assert.equal(sell.nextOrder.limitPrice,99);
+    sellFx.client.getLatestQuote=async symbol=>({symbol,quote:{bp:99.50,ap:99.52,bs:100,as:100,t:new Date(Date.now()-100).toISOString()}});
+    await sellFx.service.execute(sell.id,confirmation(sell));
+    assert.equal(sellFx.state.submitted.length,1);
+    assert.equal(sellFx.state.submitted[0].side,'sell');
+    assert.equal(Number(sellFx.state.submitted[0].limit_price),99);
+});
+
+test('paper preview sets a 1% limit buffer, refuses moves beyond it, and matches execute min-trade checks',async()=>{
+    const f=await fixture();
+    f.client.getLatestQuote=async symbol=>({symbol,quote:{bp:100.00,ap:100.25,bs:100,as:100,t:new Date(Date.now()-100).toISOString()}});
+    const buy=await f.service.preview({symbol:'AAPL',side:'buy'});
+    assert.deepEqual(buy.blockers,[]);
+    // ceilToTick(100.25 * 1.01) = ceilToTick(101.2525) = 101.26
+    assert.equal(buy.nextOrder.limitPrice,101.26);
+    f.client.getLatestQuote=async symbol=>({symbol,quote:{bp:100.00,ap:101.27,bs:100,as:100,t:new Date(Date.now()-100).toISOString()}});
+    await assert.rejects(f.service.execute(buy.id,confirmation(buy)),{code:'PAPER_PRICE_CHANGED'});
+    assert.equal(f.state.submitted.length,0);
+
+    // Execute's min-trade re-check must use the same 1% Paper buffer as preview.
+    const minFx=await fixture();
+    await minFx.service.savePolicy({...minFx.policy,minTradeValue:101,maxOrderValue:101},1,'ENABLE PAPER INVESTING');
+    minFx.client.getLatestQuote=async symbol=>({symbol,quote:{bp:99.98,ap:100.00,bs:100,as:100,t:new Date(Date.now()-100).toISOString()}});
+    const minPlan=await minFx.service.preview({symbol:'AAPL',side:'buy'});
+    assert.deepEqual(minPlan.blockers,[]);
+    assert.equal(minPlan.nextOrder.qty,1);
+    assert.equal(minPlan.nextOrder.limitPrice,101);
+    await minFx.service.execute(minPlan.id,confirmation(minPlan));
+    assert.equal(minFx.state.submitted.length,1);
+});
+
+test('wider paper buffer reserves ~1% more headroom against maxOrderValue on manual buys',async()=>{
+    const f=await fixture();
+    await f.service.savePolicy({...f.policy,maxOrderValue:500},1,'ENABLE PAPER INVESTING');
+    // At ask $99.50 for 5 shares, the old 0.1% limit ($99.60 -> $498) fit under $500,
+    // while the wider 1% Paper buffer ($100.50 -> $502.50) reserves ~1% more headroom and blocks.
+    f.client.getLatestQuote=async symbol=>({symbol,quote:{bp:99.48,ap:99.50,bs:100,as:100,t:new Date(Date.now()-100).toISOString()}});
+    const plan=await f.service.previewOperatorTrade({symbol:'VTI',side:'buy',qty:5});
+    assert.equal(plan.nextOrder.limitPrice,100.5);
+    assert.equal(plan.nextOrder.notional,502.5);
+    assert.ok(plan.blockers.some(b=>/maximum order of \$500/i.test(b)));
+    await assert.rejects(f.service.execute(plan.id,confirmation(plan)),{code:'PAPER_PLAN_BLOCKED'});
     assert.equal(f.state.submitted.length,0);
 });

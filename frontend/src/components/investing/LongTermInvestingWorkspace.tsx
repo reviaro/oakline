@@ -24,8 +24,14 @@ type InvestingHooks = Omit<ReturnType<typeof useAlpacaLive>, 'security' | 'overv
 type SectionProps = { data: InvestingOverview; hooks: InvestingHooks; verified: boolean; environment: Environment }
 
 function PolicyEditor({ data, hooks, verified, environment }: SectionProps) {
-  const [policy, setPolicy] = useState<LivePolicy>(() => environment === 'paper'
-    ? { ...structuredClone(data.policy), agentPicksMaxPct: data.policy.agentPicksMaxPct ?? 0 } : structuredClone(data.policy))
+  const [policy, setPolicy] = useState<LivePolicy>(() => {
+    const cloned = structuredClone(data.policy)
+    if (environment === 'paper') {
+      delete cloned.maxSpreadBps
+      return { ...cloned, agentPicksMaxPct: cloned.agentPicksMaxPct ?? 0 }
+    }
+    return cloned
+  })
   const [confirmation, setConfirmation] = useState('')
   const [importNote, setImportNote] = useState('')
   const phrase = `ENABLE ${policy.executionMode === 'automatic' ? 'AUTOMATIC ' : ''}${environment.toUpperCase()} INVESTING`
@@ -41,7 +47,7 @@ function PolicyEditor({ data, hooks, verified, environment }: SectionProps) {
     { key: 'maxOrderValue', label: 'Maximum order ($)', min: 1, max: 1e7, step: '0.01' },
     { key: 'minTradeValue', label: 'Minimum trade ($)', min: 1, max: 1e6, step: '0.01' },
     { key: 'driftPct', label: 'Minimum allocation drift (%)', min: 0.1, max: 20, step: '0.1' },
-    { key: 'maxSpreadBps', label: 'Maximum spread (bps)', min: 1, max: 100, step: '1' },
+    ...(environment !== 'paper' ? [{ key: 'maxSpreadBps' as const, label: 'Maximum spread (bps)', min: 1, max: 100, step: '1' }] : []),
   ]
   const agentCap = Number.isFinite(policy.agentPicksMaxPct) ? policy.agentPicksMaxPct ?? 0 : 0
   const agentUsed = Math.round(policy.targets.filter(t => t.source === 'agent').reduce((n, t) => n + (Number.isFinite(t.weightPct) ? t.weightPct : 0), 0) * 100) / 100
@@ -66,7 +72,7 @@ function PolicyEditor({ data, hooks, verified, environment }: SectionProps) {
     <form onSubmit={submit} className="mt-5 space-y-5">
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">{fields.map(field => <label key={field.key} className="min-w-0 text-sm">
         {field.label}<input className={inputClass} type="number" min={field.min} max={field.max} step={field.step} required
-          value={Number.isNaN(policy[field.key]) ? '' : String(policy[field.key])} onChange={e => setNumber(field.key, e.target.value)} />
+          value={policy[field.key] == null || Number.isNaN(policy[field.key]) ? '' : String(policy[field.key])} onChange={e => setNumber(field.key, e.target.value)} />
       </label>)}</div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="font-medium">Target weights</h3>

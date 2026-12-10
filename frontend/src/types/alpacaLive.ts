@@ -1,7 +1,7 @@
 export interface LiveTarget { symbol: string; weightPct: number; source?: 'agent' }
 export interface LivePolicy {
   budget: number; reservePct: number; maxPositionPct: number; maxOrderValue: number
-  minTradeValue: number; driftPct: number; maxSpreadBps: number
+  minTradeValue: number; driftPct: number; maxSpreadBps?: number
   fractional: boolean; paused: boolean; executionMode: 'confirm' | 'automatic'; targets: LiveTarget[]
   agentPicksMaxPct?: number
 }
