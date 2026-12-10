@@ -453,7 +453,7 @@ blocks buys until it is sold; exit it with sell decisions.
 **Trade panel.** Operators can buy or sell any eligible stock by shares:
 `POST /manual-trade/preview` with exactly `{ "symbol", "side", "qty" }`, then
 `POST /execute` with the exact confirmation (`BUY AAPL PAPER` or `SELL AAPL PAPER`).
-Maximum order, maximum position, capital ceiling, cash reserve, spread, asset
+Maximum order, maximum position, capital ceiling, cash reserve, asset
 eligibility and sell-first still apply; minimum trade and minimum allocation drift
 do not. A buy raises the saved target to at least the resulting weight; a sell
 lowers it to at most the resulting weight, and selling every managed share removes

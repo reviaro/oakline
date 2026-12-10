@@ -43,6 +43,7 @@ function createLongTermInvesting({ store, env=process.env, clientFactory, config
     const observeOrder = (local, remote) => orderObservation(local, remote, fail);
     const confirmationSuffix = environment.toUpperCase();
     const evidenceKey = key => environment === 'paper' ? 'paper:' + key : key;
+    const limitBuffer = environment === 'paper' ? 0.01 : 0.001;
     function requireAccount(account, state) {
         const accountKey = store.hash(account?.id || '');
         if (!account?.id || (requireExpectedAccountId && !expectedAccountId()) || (expectedAccountId() && account.id !== expectedAccountId()) || (state.accountKey && state.accountKey !== accountKey)) throw fail('ACCOUNT_MISMATCH','The broker account must match the configured or previously bound account.');
@@ -191,8 +192,11 @@ function createLongTermInvesting({ store, env=process.env, clientFactory, config
                 const reason=selectedBuy && /^ALPACA_QUOTE_(STALE|FUTURE|MALFORMED|CROSSED|SYMBOL_MISMATCH)$/.test(e?.code)?` (${e.code})`:'';
                 blockers.push(ticker+': a fresh Alpaca bid/ask quote is unavailable'+reason+'.'); continue;
             }
-            const spread=(q.askPrice-q.bidPrice)/q.bidPrice*10000;
-            if (q.bidPrice<1 || spread>p.maxSpreadBps) { blockers.push(`${ticker}: price or spread exceeds the approved limits (bid $${q.bidPrice}, ask $${q.askPrice}, spread ${round(spread)} bps; maximum ${p.maxSpreadBps} bps).`); continue; }
+            if (q.bidPrice<1) { blockers.push(`${ticker}: the bid $${q.bidPrice} is below the $1 price floor.`); continue; }
+            if (environment!=='paper') {
+                const spread=(q.askPrice-q.bidPrice)/q.bidPrice*10000;
+                if (spread>p.maxSpreadBps) { blockers.push(`${ticker}: price or spread exceeds the approved limits (bid $${q.bidPrice}, ask $${q.askPrice}, spread ${round(spread)} bps; maximum ${p.maxSpreadBps} bps).`); continue; }
+            }
             const held=s.positions.find(h=>h.symbol===ticker); const owned=s.owned[ticker]||0;
             if (held && Math.abs(held.qty-owned)>1e-7) { blockers.push(ticker+': existing holdings are not fully owned by this app.'); continue; }
             const target=p.targets.find(t=>t.symbol===ticker)?.weightPct||0;
@@ -206,7 +210,7 @@ function createLongTermInvesting({ store, env=process.env, clientFactory, config
             // Refreshing a confirmed order keeps the limit the operator reviewed and
             // never grows past the reviewed size, so market noise cannot refuse it.
             const bound=reviewedOrder?.symbol===ticker && reviewedOrder.side===direction?reviewedOrder:null;
-            const limitPrice=bound?bound.limitPrice:direction==='buy'?ceilToTick(q.askPrice*1.001):floorToTick(q.bidPrice*0.999);
+            const limitPrice=bound?bound.limitPrice:direction==='buy'?ceilToTick(q.askPrice*(1+limitBuffer)):floorToTick(q.bidPrice*(1-limitBuffer));
             const fractional=p.fractional && asset.fractionable===true;
             const factor=fractional?1e6:1;
             // Size under the hard position cap so execution noise cannot push a buy past it.
@@ -308,8 +312,13 @@ function createLongTermInvesting({ store, env=process.env, clientFactory, config
             || (!Number.isInteger(order.qty) && asset.fractionable!==true)) throw fail('ASSET_CHANGED','The asset is no longer eligible.');
         const q=await getProvenQuote({client:fresh.client,symbol:order.symbol,feed:'iex',now});
         const quoteTimes=[Date.parse(q.sourceTimestamp)];
-        if (q.bidPrice<1 || (q.askPrice-q.bidPrice)/q.bidPrice*10000>fresh.state.policy.maxSpreadBps
-            || (order.side==='buy'?q.askPrice>order.limitPrice:q.bidPrice<order.limitPrice)) throw fail('PRICE_CHANGED','The market moved beyond the approved limit or spread. Preview again.');
+        const spreadExceeded=environment!=='paper' && (q.askPrice-q.bidPrice)/q.bidPrice*10000>fresh.state.policy.maxSpreadBps;
+        if (q.bidPrice<1 || spreadExceeded
+            || (order.side==='buy'?q.askPrice>order.limitPrice:q.bidPrice<order.limitPrice)) {
+            throw fail('PRICE_CHANGED',environment==='paper'
+                ?'The market moved beyond the approved limit. Preview again.'
+                :'The market moved beyond the approved limit or spread. Preview again.');
+        }
         const p=fresh.state.policy;
         const unmanaged=fresh.positions.reduce((n,h)=>n+(!fresh.owned[h.symbol]?h.value:0),0);
         const allocationCapital=Math.min(p.budget,Math.max(0,fresh.equity-unmanaged));
@@ -331,7 +340,7 @@ function createLongTermInvesting({ store, env=process.env, clientFactory, config
             // Match preview's bid mark for drift; size against the limit we would actually submit.
             const gap=allocationCapital*weight/100-(fresh.owned[order.symbol]||0)*q.bidPrice;
             const driftPct=allocationCapital>0?gap/allocationCapital*100:0;
-            const currentLimit=Math.min(order.limitPrice,ceilToTick(q.askPrice*1.001));
+            const currentLimit=Math.min(order.limitPrice,ceilToTick(q.askPrice*(1+limitBuffer)));
             // A gap-sized buy fills its gap exactly, so allow the noise overshoot.
             if (!(gap>0 && driftPct>=p.driftPct && order.qty*order.limitPrice<=gap+noiseAllowance(allocationCapital,p)
                 && round(order.qty*currentLimit)>=p.minTradeValue)) {
